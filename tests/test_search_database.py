@@ -11,10 +11,13 @@ import httpx
 from pydantic import SecretStr
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
+from app.api.chat import router as chat_router
 from app.api.service_auth import SpringConnection
 from app.repositories.search import PostgresSearchRepository
+from app.schemas.chat import ChatSearchPlan
 from app.schemas.search import SearchRequest
 from app.search_app import create_app
+from app.services.chat import ChatSearchService
 from app.services.retrieval import SearchService, SearchPolicy
 
 
@@ -144,3 +147,63 @@ class SearchDatabaseTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(payload["query"], "React")
         self.assertEqual([item["bookmark_id"] for item in payload["results"]], [123])
         self.assertEqual(set(payload["results"][0]), {"bookmark_id", "similarity"})
+
+    def chat_app(self, interpreter):
+        app = create_app(self.service)
+        app.include_router(chat_router)
+        app.state.chat_service = ChatSearchService(interpreter, self.service)
+        app.state.spring_connection = SpringConnection(_env_file=None, AI_SERVICE_SECRET="spring-test")
+        return app
+
+    async def test_chat_search_enforces_space_and_date_bounds_in_database(self):
+        await self.insert(123, space_id=7, title="React", similarity=0.8,
+                          saved_at="2026-05-14T15:00:00+00:00")
+        await self.insert(124, space_id=8, title="React", saved_at="2026-05-14T15:00:00+00:00")
+        await self.insert(125, space_id=7, title="React", saved_at="2026-05-14T14:59:59.999999+00:00")
+        await self.insert(126, space_id=7, title="React", saved_at="2026-05-15T15:00:00+00:00")
+        await self.insert(127, space_id=7, title="React", similarity=0.49,
+                          saved_at="2026-05-14T15:00:00+00:00")
+        interpreter = AsyncMock()
+        interpreter.interpret_search.return_value = ChatSearchPlan(
+            needs_clarification=False, query="React", saved_from="2026-05-15T00:00:00+09:00",
+            saved_to="2026-05-16T00:00:00+09:00")
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=self.chat_app(interpreter)),
+                                    base_url="http://test") as client:
+            response = await client.post("/api/v1/ai/chat", headers={"X-AI-Service-Secret": "spring-test"},
+                json={"messages": [{"role": "user", "content": "2026년 5월 15일 저장한 React 글"}],
+                      "space_ids": [7], "top_k": 50})
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual([row["bookmark_id"] for row in response.json()["results"]], [123])
+        self.assertAlmostEqual(response.json()["results"][0]["similarity"], 0.8, places=5)
+
+    async def test_chat_followup_narrows_candidates_with_current_permissions(self):
+        await self.insert(123, space_id=7, saved_at="2026-05-15T03:00:00+00:00")
+        await self.insert(124, space_id=7, saved_at="2026-05-12T03:00:00+00:00")
+        await self.insert(125, space_id=8, saved_at="2026-05-15T03:00:00+00:00")
+        interpreter = AsyncMock()
+        day = ChatSearchPlan(needs_clarification=False, query="미디어 논문",
+                             saved_from="2026-05-15T00:00:00+09:00", saved_to="2026-05-16T00:00:00+09:00")
+        interpreter.interpret_search.side_effect = [
+            ChatSearchPlan(needs_clarification=True, clarification_question="어떤 주제인가요?"),
+            ChatSearchPlan(needs_clarification=False, query="미디어 논문",
+                           saved_from="2026-05-11T00:00:00+09:00", saved_to="2026-05-21T00:00:00+09:00"),
+            day, day,
+        ]
+        messages = []
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=self.chat_app(interpreter)),
+                                    base_url="http://test") as client:
+            for question, spaces, expected_ids in (
+                ("그 글", [7], []),
+                ("2026년 5월 중순 저장한 미디어 논문", [7], [123, 124]),
+                ("15일 저장했어", [7], [123]),
+                ("같은 조건으로 다시 찾아줘", [8], [125]),
+            ):
+                messages.append({"role": "user", "content": question})
+                response = await client.post("/api/v1/ai/chat", headers={"X-AI-Service-Secret": "spring-test"},
+                                             json={"messages": messages, "space_ids": spaces})
+                self.assertEqual(response.status_code, 200, response.text)
+                self.assertEqual([row["bookmark_id"] for row in response.json()["results"]], expected_ids)
+                self.assertEqual(response.json()["needs_clarification"], not expected_ids)
+                if not expected_ids:
+                    self.provider.embed_query.assert_not_called()
+                messages.append({"role": "assistant", "content": response.json()["reply"]})

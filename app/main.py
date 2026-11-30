@@ -4,13 +4,15 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 
+from app.api.chat import router as chat_router
 from app.api.search import router as search_router
 from app.api.vectors import router as vectors_router
 from app.config import settings
 from app.db.session import AsyncSessionLocal, engine
 from app.repositories.content_vectors import ContentVectorRepository
 from app.repositories.search import PostgresSearchRepository
-from app.routes import router as ai_router
+from app.routes import llm_agent, router as ai_router
+from app.services.chat import ChatSearchService
 from app.services.embedding import EmbeddingService
 from app.services.query_embedding import GeminiEmbeddingProvider
 from app.services.retrieval import SearchService
@@ -30,6 +32,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         repository=PostgresSearchRepository(AsyncSessionLocal),
         dimensions=settings.EMBEDDING_DIM,
     )
+    app.state.chat_service = ChatSearchService(llm_agent, app.state.search_service)
     try:
         yield
     finally:
@@ -38,13 +41,14 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 
 app = FastAPI(
     title="AI Bookmark Core API",
-    description="URL 요약·태깅 및 의미 검색 서버",
+    description="URL 요약·태깅, 의미 검색 및 대화형 기억 검색 서버",
     version="1.0.0",
     lifespan=lifespan,
 )
 
 app.include_router(ai_router)
 app.include_router(search_router)
+app.include_router(chat_router)
 app.include_router(vectors_router)
 
 @app.get("/")
