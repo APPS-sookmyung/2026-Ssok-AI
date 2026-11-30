@@ -3,6 +3,7 @@
 import asyncio
 from collections.abc import Sequence
 from typing import Protocol
+from uuid import UUID
 
 from app.schemas.embedding import BookmarkContent, validate_embedding
 
@@ -12,6 +13,7 @@ class EmbeddingProvider(Protocol):
 
 
 class VectorStore(Protocol):
+    async def register_analysis(self, bookmark_id: int, request_id: UUID) -> None: ...
     async def upsert(self, content: BookmarkContent, embedding: Sequence[float]) -> None: ...
 
 
@@ -38,6 +40,10 @@ class EmbeddingService:
         self.store = store
         self.dimensions = dimensions
         self.timeout_seconds = timeout_seconds
+
+    async def register_analysis(self, bookmark_id: int, request_id: UUID) -> None:
+        """202 응답 전에 최신 접수 요청을 영속적으로 기록합니다."""
+        await self.store.register_analysis(bookmark_id, request_id)
 
     async def save(self, content: BookmarkContent) -> None:
         """생성이 끝난 후 저장합니다. 실패와 취소는 호출자에게 전달합니다."""

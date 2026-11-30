@@ -3,7 +3,7 @@
 import asyncio
 from collections.abc import Sequence
 from dataclasses import dataclass
-from datetime import datetime, time, timedelta, timezone, tzinfo
+from datetime import datetime
 import math
 from numbers import Real
 import re
@@ -20,7 +20,6 @@ class QueryEmbeddingProvider(Protocol):
 class SearchPolicy:
     min_similarity: float = 0.5
     keyword_weight: float = 0.2
-    date_timezone: tzinfo = timezone(timedelta(hours=9))
     timeout_seconds: float = 30.0
 
     def __post_init__(self):
@@ -74,12 +73,10 @@ class SearchService:
     async def search(self, request: SearchRequest) -> SearchResponse:
         if not request.space_ids:
             return SearchResponse(query=request.query, results=[])
-        zone = self.policy.date_timezone
         filters = SearchFilter(
             space_ids=tuple(request.space_ids),
-            saved_from=datetime.combine(request.saved_from, time.min, zone) if request.saved_from else None,
-            saved_before=datetime.combine(request.saved_to + timedelta(days=1), time.min, zone)
-            if request.saved_to else None,
+            saved_from=request.saved_from,
+            saved_before=request.saved_to,
         )
         terms = tuple(dict.fromkeys(re.findall(r"\w+", request.query.casefold())))
         async with asyncio.timeout(self.policy.timeout_seconds):

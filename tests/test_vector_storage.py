@@ -1,3 +1,4 @@
+import asyncio
 import os
 from dataclasses import replace
 from datetime import datetime, timezone
@@ -10,7 +11,7 @@ import asyncpg
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
-from app.repositories.content_vectors import ContentVectorRepository
+from app.repositories.content_vectors import ContentVectorRepository, SupersededAnalysisError
 from app.schemas.embedding import BookmarkContent
 from app.services.embedding import EmbeddingService
 from app.services.analysis_completion import save_embedding_and_notify
@@ -36,13 +37,17 @@ class VectorStorageTests(unittest.IsolatedAsyncioTestCase):
                     "VALUES (999, 7, $1::text::vector)",
                     "[" + ",".join(["1"] + ["0"] * 767) + "]",
                 )
+        migration = Path(__file__).resolve().parents[1] / "sql/004_track_analysis_requests.sql"
+        await self.connection.execute(migration.read_text())
+        await self.connection.execute(migration.read_text())
         self.engine = create_async_engine(
             url.replace("postgresql://", "postgresql+asyncpg://", 1),
             connect_args={"server_settings": {"search_path": f"{self.schema},public"}},
         )
         self.store = ContentVectorRepository(async_sessionmaker(self.engine), 768)
         self.content = BookmarkContent(123, 7, "원래 제목", "원래 요약", ("태그",),
-                                       datetime(2026, 1, 1, tzinfo=timezone.utc))
+                                       datetime(2026, 1, 1, tzinfo=timezone.utc), uuid4())
+        await self.store.register_analysis(123, self.content.analysis_request_id)
         self.vector = [1.0] + [0.0] * 767
 
     async def cleanup(self):
@@ -130,6 +135,43 @@ class VectorStorageTests(unittest.IsolatedAsyncioTestCase):
         await self.store.upsert(replace(self.content, title="잠금 해제 후 저장"), self.vector)
         self.assertEqual((await self.row())["title"], "잠금 해제 후 저장")
 
+    async def test_superseded_result_cannot_overwrite_latest_vector(self):
+        newer = replace(self.content, analysis_request_id=uuid4(), title="최신 결과")
+        await self.store.register_analysis(123, newer.analysis_request_id)
+        # 다른 저장소 인스턴스도 같은 DB의 최신 요청을 확인해야 합니다.
+        worker = ContentVectorRepository(async_sessionmaker(self.engine), 768)
+        await worker.upsert(newer, self.vector)
+        before = await self.row()
+        with self.assertRaises(SupersededAnalysisError):
+            await self.store.upsert(self.content, [0.0, 1.0] + [0.0] * 766)
+        self.assertEqual(await self.row(), before)
+
+    async def test_newer_request_failure_does_not_allow_an_older_result_to_write(self):
+        await self.store.upsert(self.content, self.vector)
+        before = await self.row()
+        await self.store.register_analysis(123, uuid4())
+        # 최신 분석이 저장에 실패해도 이전 분석으로 돌아가지 않습니다.
+        with self.assertRaises(SupersededAnalysisError):
+            await self.store.upsert(replace(self.content, title="늦은 이전 결과"), self.vector)
+        self.assertEqual(await self.row(), before)
+
+    async def test_unregistered_result_cannot_create_a_vector(self):
+        with self.assertRaises(SupersededAnalysisError):
+            await self.store.upsert(replace(self.content, bookmark_id=456), self.vector)
+        self.assertEqual(await self.connection.fetchval(
+            "SELECT count(*) FROM content_vectors WHERE bookmark_id=456"), 0)
+
+    async def test_request_registration_uses_same_transaction_lock_as_storage(self):
+        newer_id = uuid4()
+        async with self.connection.transaction():
+            await self.connection.execute(
+                "SELECT analysis_request_id FROM bookmark_analysis_requests WHERE bookmark_id=123 FOR UPDATE")
+            with self.assertRaises(TimeoutError):
+                await asyncio.wait_for(self.store.register_analysis(123, newer_id), timeout=0.1)
+        await self.store.register_analysis(123, newer_id)
+        with self.assertRaises(SupersededAnalysisError):
+            await self.store.upsert(self.content, self.vector)
+
 
 class MigratedVectorStorageTests(VectorStorageTests):
     schema_files = ("content_vectors_before_metadata.sql", "add_vector_metadata.sql")
@@ -140,6 +182,7 @@ class MigratedVectorStorageTests(VectorStorageTests):
         self.assertIsNone(row["title"])
         self.assertIsNone(row["summary"])
         self.assertIsNone(row["saved_at"])
+        await self.store.register_analysis(999, self.content.analysis_request_id)
         await self.store.upsert(replace(self.content, bookmark_id=999), self.vector)
         saved_at = await self.connection.fetchval("SELECT saved_at FROM content_vectors WHERE bookmark_id = 999")
         self.assertEqual(saved_at, self.content.saved_at)

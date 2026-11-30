@@ -2,6 +2,7 @@ import asyncio
 from dataclasses import replace
 from datetime import datetime, timezone
 import unittest
+from uuid import uuid4
 from unittest.mock import AsyncMock
 
 from app.schemas.embedding import BookmarkContent, validate_embedding
@@ -9,7 +10,7 @@ from app.services.embedding import EmbeddingService, build_embedding_input
 
 
 def sample():
-    return BookmarkContent(1, 2, " 제목 ", " 요약 ", ("태그", " "), datetime.now(timezone.utc))
+    return BookmarkContent(1, 2, " 제목 ", " 요약 ", ("태그", " "), datetime.now(timezone.utc), uuid4())
 
 
 class EmbeddingTests(unittest.IsolatedAsyncioTestCase):

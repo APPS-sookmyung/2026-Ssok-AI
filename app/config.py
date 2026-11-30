@@ -11,7 +11,7 @@ class Settings(BaseSettings, extra="ignore"):
     EMBEDDING_MODEL: str = "models/gemini-embedding-001"
     EMBEDDING_DIM: int = 768
 
-    # 이전 .env와 호환되는 설정. 실제 콜백 수신처는 AI_CALLBACK_URL로 고정합니다.
+    # 이전 .env와 호환되는 설정. 실제 콜백 수신처는 SPRING_CALLBACK_BASE_URL로 고정합니다.
     CALLBACK_ALLOWED_HOSTS: str = ""
 
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8")

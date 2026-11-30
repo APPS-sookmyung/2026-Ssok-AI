@@ -5,7 +5,7 @@ from typing import Annotated
 
 from fastapi import Depends, HTTPException, Request, Security
 from fastapi.security import APIKeyHeader
-from pydantic import HttpUrl, SecretStr
+from pydantic import HttpUrl, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -13,8 +13,25 @@ class SpringConnection(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
 
     AI_SERVICE_SECRET: SecretStr | None = None
-    AI_CALLBACK_URL: HttpUrl | None = None
+    SPRING_CALLBACK_BASE_URL: HttpUrl | None = None
     AI_CALLBACK_SECRET: SecretStr | None = None
+
+    @field_validator("SPRING_CALLBACK_BASE_URL")
+    @classmethod
+    def require_origin(cls, value):
+        if value is not None and (
+            value.username is not None or value.password is not None
+            or value.query is not None or value.fragment is not None
+            or value.path not in (None, "", "/")
+        ):
+            raise ValueError("SPRING_CALLBACK_BASE_URL에는 Spring 서버의 origin만 설정해주세요.")
+        return value
+
+    @property
+    def callback_url(self) -> HttpUrl | None:
+        if self.SPRING_CALLBACK_BASE_URL is None:
+            return None
+        return HttpUrl(str(self.SPRING_CALLBACK_BASE_URL).rstrip("/") + "/api/v1/bookmarks/ai-result")
 
 
 service_key = APIKeyHeader(name="X-AI-Service-Secret", auto_error=False)

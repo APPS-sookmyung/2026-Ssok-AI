@@ -12,9 +12,9 @@ Spring은 로그인한 사용자가 속한 스페이스 ID를 계산해 `POST /a
 {
   "query": "그 리액트 버전 비교하는 글 뭐였지",
   "space_ids": [3, 8, 12],
-  "top_k": 5,
-  "saved_from": "2026-09-01",
-  "saved_to": "2026-09-30"
+  "top_k": 10,
+  "saved_from": "2026-11-01T00:00:00.000+09:00",
+  "saved_to": "2026-11-24T00:00:00.000+09:00"
 }
 ```
 
@@ -30,9 +30,9 @@ Spring은 로그인한 사용자가 속한 스페이스 ID를 계산해 `POST /a
 - query는 공백만 있으면 거절합니다. 응답에는 입력 문자열을 그대로 반환합니다.
 - space_ids는 필수이며 빈 목록이면 모델과 DB 호출 없이 빈 결과를 반환합니다. 중복 ID는 제거합니다.
 - 공간 ID는 양의 BIGINT 범위 정수여야 합니다. 문자열이나 bool은 허용하지 않습니다.
-- top_k는 문서 기준 기본 5, 최대 20입니다. 범위를 벗어나면 422를 반환합니다.
-- saved_from과 saved_to는 YYYY-MM-DD 형식이며 생략 또는 null이 가능합니다. 시작일이 종료일보다 늦으면 422입니다.
-- 현재 날짜 경계의 기본값은 한국 시간 UTC+09:00입니다. 종료일 전체를 포함하도록 다음 날 00시 미만 조건을 사용합니다. SearchPolicy.date_timezone으로 바꿀 수 있으며 팀 합의가 필요합니다.
+- top_k는 기본 10, 범위 1~50의 정수입니다. 유사 사이트 추천 호출에서는 Spring이 6을 지정합니다. 범위를 벗어나면 422를 반환합니다.
+- saved_from과 saved_to는 시간대가 포함된 ISO 8601 일시입니다. 조건이 없으면 생략하며 null도 허용합니다. 날짜만 있거나 시간대가 없거나 숫자 타임스탬프이면 422입니다.
+- `saved_from <= saved_at < saved_to`로 필터링합니다. 전달한 시각을 그대로 사용하며 종료일에 하루를 더하지 않습니다. 서로 다른 오프셋은 같은 시점 기준으로 비교하고, 시작이 끝보다 늦으면 422입니다. 같은 시각의 구간은 빈 결과입니다.
 - 날짜 필터를 사용하면 saved_at이 NULL인 기존 행은 제외합니다. 날짜 필터가 없으면 검색 대상에 포함합니다.
 - 준비되지 않은 서비스나 의존 서비스 실패는 503, 전체 검색 제한 시간 초과는 504입니다. 내부 예외 내용은 응답에 포함하지 않습니다.
 
@@ -59,14 +59,14 @@ Spring은 로그인한 사용자가 속한 스페이스 ID를 계산해 `POST /a
 
 ## 독립 실행과 /docs
 
-```powershell
-.venv\Scripts\python.exe -m uvicorn app.search_app:create_app --factory --host 127.0.0.1 --port 8001
+```bash
+python -m uvicorn app.search_app:create_app --factory --host 127.0.0.1 --port 8001
 ```
 
 http://127.0.0.1:8001/docs 에서 요청 형식을 확인할 수 있습니다. 인증 후 아래 요청을 보내면 기본 앱에서도 200과 빈 결과를 반환합니다.
 
 ```json
-{"query": "리액트", "space_ids": [], "top_k": 5}
+{"query": "리액트", "space_ids": [], "top_k": 10}
 ```
 
 공간 ID가 있는 요청은 서비스 연결 전까지 503을 반환합니다. 임의 벡터를 만들어 실제 모델 검색인 것처럼 동작시키지 않습니다. API부터 실제 pgvector 검색까지의 흐름은 테스트에서 고정 벡터 제공자를 주입해 검증합니다.
@@ -75,9 +75,9 @@ http://127.0.0.1:8001/docs 에서 요청 형식을 확인할 수 있습니다. �
 
 ## 테스트
 
-```powershell
-.venv\Scripts\python.exe -m pip install -r requirements-test.txt
-.venv\Scripts\python.exe -m unittest discover -s tests -p "test_search*.py" -v
+```bash
+python -m pip install -r requirements-test.txt
+python -m unittest discover -s tests -p "test_search*.py" -v
 ```
 
 DB 테스트를 실행하려면 별도 PostgreSQL 테스트 DB의 연결 문자열을 TEST_DATABASE_URL로 전달합니다. pgvector 설치와 스키마 및 확장 생성 권한이 필요합니다. 테스트마다 임의의 스키마를 생성하고 종료 후 삭제합니다. 운영 DB에서 실행하지 마세요.
@@ -88,7 +88,6 @@ DB 테스트를 실행하려면 별도 PostgreSQL 테스트 DB의 연결 문자�
 
 - 운영 키로 실제 문서·검색어 임베딩 검증
 - 실제 북마크 데이터로 유사도 기준과 키워드 가중치 조정
-- 날짜 필터 시간대 합의
 - 데이터 규모에 따른 HNSW 도입 검토
 
 노션 API 상태는 아직 실제 모델과 운영 연동 검증 전이므로 구현 중으로 유지하는 것이 맞습니다. 문서와 이슈 상태는 직접 변경하지 않았습니다.
