@@ -1,6 +1,7 @@
 import asyncio
 from datetime import datetime, timezone
 import unittest
+from uuid import uuid4
 from unittest.mock import AsyncMock, Mock
 
 from app.schemas.embedding import BookmarkContent
@@ -11,7 +12,7 @@ from app.services.embedding import EmbeddingService
 class AnalysisCompletionTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.content = BookmarkContent(1, 2, "제목", "요약", ("태그",),
-                                       datetime(2026, 9, 30, tzinfo=timezone.utc))
+                                       datetime(2026, 9, 30, tzinfo=timezone.utc), uuid4())
         self.build_content = Mock(return_value=self.content)
         self.provider, self.store = AsyncMock(), AsyncMock()
         self.provider.embed_document.return_value = [1.0, 0.0, 0.0]

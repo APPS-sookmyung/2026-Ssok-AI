@@ -5,6 +5,7 @@ from datetime import datetime
 import math
 from numbers import Real
 from collections.abc import Sequence
+from uuid import UUID
 
 
 @dataclass(frozen=True)
@@ -15,6 +16,7 @@ class BookmarkContent:
     summary: str
     tags: tuple[str, ...]
     saved_at: datetime
+    analysis_request_id: UUID
 
     def __post_init__(self) -> None:
         for value in (self.bookmark_id, self.space_id):
@@ -26,6 +28,8 @@ class BookmarkContent:
             raise ValueError("태그는 문자열 튜플이어야 합니다.")
         if not isinstance(self.saved_at, datetime) or self.saved_at.utcoffset() is None:
             raise ValueError("실제 북마크 저장일과 시간대가 필요합니다.")
+        if not isinstance(self.analysis_request_id, UUID):
+            raise ValueError("분석 요청 UUID가 필요합니다.")
 
 
 def validate_embedding(values: Sequence[float], dimensions: int) -> tuple[float, ...]:
