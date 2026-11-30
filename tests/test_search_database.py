@@ -8,8 +8,10 @@ from uuid import uuid4
 
 import asyncpg
 import httpx
+from pydantic import SecretStr
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
+from app.api.service_auth import SpringConnection
 from app.repositories.search import PostgresSearchRepository
 from app.schemas.search import SearchRequest
 from app.search_app import create_app
@@ -88,19 +90,30 @@ class SearchDatabaseTests(unittest.IsolatedAsyncioTestCase):
         await self.insert(3, saved_at="2026-09-30T14:59:59.999999+00:00")
         await self.insert(4, saved_at="2026-09-30T15:00:00+00:00")
         await self.insert(5, saved_at=None, title=None)
-        bounded = await self.search(saved_from="2026-09-30", saved_to="2026-09-30")
+        bounded = await self.search(saved_from="2026-09-30T00:00:00.000+09:00", saved_to="2026-10-01T00:00:00.000+09:00")
         self.assertEqual([item.bookmark_id for item in bounded.results], [2, 3])
         unbounded = await self.search()
         self.assertEqual({item.bookmark_id for item in unbounded.results}, {1, 2, 3, 4, 5})
-        start_only = await self.search(saved_from="2026-09-30")
+        start_only = await self.search(saved_from="2026-09-30T00:00:00.000+09:00")
         self.assertEqual({item.bookmark_id for item in start_only.results}, {2, 3, 4})
-        end_only = await self.search(saved_to="2026-09-30")
+        end_only = await self.search(saved_to="2026-10-01T00:00:00.000+09:00")
         self.assertEqual({item.bookmark_id for item in end_only.results}, {1, 2, 3})
 
+    async def test_intraday_range_is_lower_inclusive_upper_exclusive(self):
+        await self.insert(1, saved_at="2026-11-23T01:15:30.119+00:00")
+        await self.insert(2, saved_at="2026-11-23T01:15:30.120+00:00")
+        await self.insert(3, saved_at="2026-11-23T01:45:00.000+00:00")
+        result = await self.search(saved_from="2026-11-23T10:15:30.120+09:00",
+                                   saved_to="2026-11-23T01:45:00.000+00:00")
+        self.assertEqual([row.bookmark_id for row in result.results], [2])
+        empty = await self.search(saved_from="2026-11-23T10:15:30.120+09:00",
+                                  saved_to="2026-11-23T01:15:30.120+00:00")
+        self.assertEqual(empty.results, [])
+
     async def test_top_k_and_tie_order_are_stable(self):
-        for bookmark_id in range(25, 0, -1):
+        for bookmark_id in range(55, 0, -1):
             await self.insert(bookmark_id)
-        for top_k in (1, 5, 20):
+        for top_k in (1, 10, 50):
             with self.subTest(top_k=top_k):
                 result = await self.search(top_k=top_k)
                 self.assertEqual([item.bookmark_id for item in result.results], list(range(1, top_k + 1)))
@@ -122,8 +135,10 @@ class SearchDatabaseTests(unittest.IsolatedAsyncioTestCase):
         await self.insert(123, title="React", similarity=0.8)
         await self.insert(456, space_id=9, title="React")
         app = create_app(self.service)
+        app.state.spring_connection = SpringConnection(AI_SERVICE_SECRET=SecretStr("spring-test"))
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
-            response = await client.post("/api/v1/ai/search", json={"query": "React", "space_ids": [3]})
+            response = await client.post("/api/v1/ai/search", json={"query": "React", "space_ids": [3]},
+                                         headers={"X-AI-Service-Secret": "spring-test"})
         self.assertEqual(response.status_code, 200)
         payload = response.json()
         self.assertEqual(payload["query"], "React")

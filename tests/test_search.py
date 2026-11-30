@@ -1,11 +1,12 @@
 import asyncio
-from datetime import date, datetime, timedelta, timezone
+from datetime import datetime, timezone
 import unittest
 from unittest.mock import AsyncMock
 
 import httpx
-from pydantic import ValidationError
+from pydantic import SecretStr, ValidationError
 
+from app.api.service_auth import SpringConnection
 from app.schemas.search import SearchRequest, SearchResult
 from app.search_app import create_app
 from app.services.retrieval import SearchService, SearchPolicy
@@ -20,8 +21,9 @@ class SearchTests(unittest.IsolatedAsyncioTestCase):
 
     async def call_api(self, payload, service=True):
         app = create_app(self.service if service else None)
+        app.state.spring_connection = SpringConnection(AI_SERVICE_SECRET=SecretStr("spring-test"))
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
-            return await client.post("/api/v1/ai/search", json=payload)
+            return await client.post("/api/v1/ai/search", json=payload, headers={"X-AI-Service-Secret": "spring-test"})
 
     async def test_contract_and_query_embedding(self):
         response = await self.call_api({"query": "React", "space_ids": [3, 8, 3]})
@@ -30,7 +32,7 @@ class SearchTests(unittest.IsolatedAsyncioTestCase):
         self.provider.embed_query.assert_awaited_once_with("React")
         args = self.repository.search.call_args.kwargs
         self.assertEqual(args["filters"].space_ids, (3, 8))
-        self.assertEqual(args["top_k"], 5)
+        self.assertEqual(args["top_k"], 10)
         self.assertEqual(args["terms"], ("react",))
 
     async def test_empty_spaces_need_no_service(self):
@@ -48,9 +50,9 @@ class SearchTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_invalid_requests_return_422(self):
         invalid = ({"query": " "}, {"query": 1}, {"space_ids": [True]}, {"space_ids": [0]},
-                   {"space_ids": ["3"]}, {"space_ids": [2**63]}, {"top_k": 0}, {"top_k": 21},
+                   {"space_ids": ["3"]}, {"space_ids": [2**63]}, {"top_k": 0}, {"top_k": 51},
                    {"top_k": True}, {"top_k": "5"}, {"saved_from": "2026-10-01", "saved_to": "2026-09-30"},
-                   {"saved_from": "2026-02-30"}, {"saved_to": "2026-09-30T00:00:00Z"},
+                   {"saved_from": "2026-02-30"}, {"saved_to": "2026-09-30T00:00:00"},
                    {"saved_from": 0}, {"saved_to": "9999-12-31"}, {"space_id": 3})
         for fields in invalid:
             with self.subTest(fields=fields):
@@ -58,18 +60,25 @@ class SearchTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(response.status_code, 422)
         self.provider.embed_query.assert_not_called()
 
-    async def test_korean_date_bounds_include_entire_final_day(self):
+    async def test_offsets_are_preserved_without_expanding_end_date(self):
         await self.service.search(SearchRequest(query="React", space_ids=[3],
-                                                saved_from=date(2026, 9, 30), saved_to=date(2026, 9, 30)))
+            saved_from="2026-09-30T09:30:00.000+09:00",
+            saved_to="2026-09-30T11:45:00.000+09:00"))
         filters = self.repository.search.call_args.kwargs["filters"]
-        self.assertEqual(filters.saved_from.astimezone(timezone.utc), datetime(2026, 9, 29, 15, tzinfo=timezone.utc))
-        self.assertEqual(filters.saved_before.astimezone(timezone.utc), datetime(2026, 9, 30, 15, tzinfo=timezone.utc))
+        self.assertEqual(filters.saved_from.astimezone(timezone.utc),
+                         datetime(2026, 9, 30, 0, 30, tzinfo=timezone.utc))
+        self.assertEqual(filters.saved_before.astimezone(timezone.utc),
+                         datetime(2026, 9, 30, 2, 45, tzinfo=timezone.utc))
 
-    async def test_timezone_is_replaceable(self):
-        service = SearchService(self.provider, self.repository, 3, SearchPolicy(date_timezone=timezone.utc))
-        await service.search(SearchRequest(query="React", space_ids=[3], saved_from=date(2026, 9, 30)))
-        self.assertEqual(self.repository.search.call_args.kwargs["filters"].saved_from.hour, 0)
-        self.assertEqual(self.repository.search.call_args.kwargs["filters"].saved_from.utcoffset(), timedelta(0))
+    async def test_bounds_compare_instants_across_offsets(self):
+        response = await self.call_api({"query": "React", "space_ids": [3],
+            "saved_from": "2026-09-30T09:30:00.000+09:00",
+            "saved_to": "2026-09-30T01:00:00.000+00:00"})
+        self.assertEqual(response.status_code, 200)
+        response = await self.call_api({"query": "React", "space_ids": [3],
+            "saved_from": "2026-09-30T09:30:00.000+09:00",
+            "saved_to": "2026-09-30T00:00:00.000+00:00"})
+        self.assertEqual(response.status_code, 422)
 
     async def test_invalid_provider_vectors_return_safe_error(self):
         for values in ([1, 0], [float("nan"), 1, 0], [float("inf"), 0, 1],
@@ -110,10 +119,10 @@ class SearchTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual((await client.get("/docs")).status_code, 200)
             schema = (await client.get("/openapi.json")).json()
         self.assertIn("/api/v1/ai/search", schema["paths"])
-        self.assertEqual(schema["components"]["schemas"]["SearchRequest"]["properties"]["top_k"]["maximum"], 20)
+        self.assertEqual(schema["components"]["schemas"]["SearchRequest"]["properties"]["top_k"]["maximum"], 50)
 
     async def test_max_top_k_and_repeated_terms(self):
-        await self.service.search(SearchRequest(query="React React", space_ids=[3], top_k=20))
+        await self.service.search(SearchRequest(query="React React", space_ids=[3], top_k=50))
         args = self.repository.search.call_args.kwargs
-        self.assertEqual(args["top_k"], 20)
+        self.assertEqual(args["top_k"], 50)
         self.assertEqual(args["terms"], ("react",))

@@ -14,17 +14,17 @@
 
 ```sh
 psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f sql/001_init_pgvector.sql
-psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f sql/003_vector_deletions.sql
 ```
 
 ## 기존 DB
 
-이미 테이블이 있으면 001을 다시 실행하는 대신 002를 적용합니다.
+이미 테이블이 있으면 001을 다시 실행하는 대신 002, 003, 004를 순서대로 적용합니다.
 001의 CREATE TABLE IF NOT EXISTS는 기존 테이블에 컬럼을 추가하지 않습니다.
 
 ```sh
 psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f sql/002_add_vector_metadata.sql
 psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f sql/003_vector_deletions.sql
+psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f sql/004_track_analysis_requests.sql
 ```
 
 002는 하나의 트랜잭션으로 실행하며 재실행할 수 있습니다. 기존 행·벡터·시간
@@ -32,7 +32,8 @@ psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f sql/003_vector_deletions.sql
 기존 데이터가 많은 공유 DB에서는 ALTER TABLE과 색인 생성이 잠금을 사용하므로
 실행 시점을 조율합니다. 임의의 기존 동명 컬럼/색인 구조까지 교정하지는 않습니다.
 
-003은 삭제된 북마크·스페이스 ID를 기록할 `vector_deletions`를 추가합니다. 벡터 쓰기와 삭제 모두 이 테이블을 사용하므로 애플리케이션 배포 전에 적용합니다. 재실행할 수 있으며, 기존 벡터는 그대로 유지됩니다.
+004는 북마크별 최신 분석 요청 UUID를 기록할 `bookmark_analysis_requests`를 추가합니다.
+003은 영구 삭제 기록, 004는 최신 접수 분석 요청 기록입니다. 반복 적용해도 기존 기록과 벡터를 유지합니다. 신규 001에도 두 테이블이 포함돼 있습니다.
 
 ## 필드 의미
 
@@ -47,8 +48,8 @@ saved_at에는 현재 시각이나 벡터 생성 시각을 기본값으로 넣�
 달라도 동일한 시점을 나타냅니다. 날짜 필터용 B-tree 색인은
 `idx_content_vectors_saved_at`입니다.
 
-이 변경은 저장 구조만 추가합니다. 메타데이터를 채우는 분석 연동과 날짜 검색 API는
-후속 작업입니다. 기존 NULL 값은 출처 데이터를 확보한 뒤 채웁니다.
+분석 라우터는 새 요청 ID를 먼저 등록하고, 저장 직전 해당 ID가 여전히 최신인지
+같은 DB 트랜잭션에서 확인합니다. 기존 NULL 메타데이터는 재분석 시 요청값으로 채웁니다.
 
 ## 통합 테스트
 
@@ -56,12 +57,12 @@ saved_at에는 현재 시각이나 벡터 생성 시각을 기본값으로 넣�
 테스트는 매번 고유 schema를 만들고 종료 시 해당 schema만 삭제합니다.
 운영/공유 DB나 애플리케이션 .env의 DB에 실행하지 않습니다.
 
-PowerShell 예시:
+Git Bash 예시:
 
-```powershell
-$env:TEST_DATABASE_URL = "postgresql://test_user:test_password@127.0.0.1:55432/test_db"
+```bash
+export TEST_DATABASE_URL="postgresql://test_user:test_password@127.0.0.1:55432/test_db"
 python -m unittest discover -s tests -v
-Remove-Item Env:TEST_DATABASE_URL
+unset TEST_DATABASE_URL
 ```
 
 TEST_DATABASE_URL이 없으면 통합 테스트를 건너뜁니다. 테스트 DB에는 미리

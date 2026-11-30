@@ -3,6 +3,20 @@
 
 CREATE EXTENSION IF NOT EXISTS vector;
 
+-- 영구 삭제한 북마크를 늦은 분석이 다시 저장하지 못하게 합니다.
+-- 기존 배포의 스페이스 삭제 기록도 계속 보호합니다.
+CREATE TABLE IF NOT EXISTS vector_deletions (
+    scope TEXT NOT NULL CHECK (scope IN ('bookmark', 'space')),
+    target_id BIGINT NOT NULL CHECK (target_id > 0),
+    PRIMARY KEY (scope, target_id)
+);
+
+-- 벡터 생성 전 접수한 최신 분석 요청. UUID 자체에는 시간 순서가 없습니다.
+CREATE TABLE IF NOT EXISTS bookmark_analysis_requests (
+    bookmark_id BIGINT PRIMARY KEY,
+    analysis_request_id UUID NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS content_vectors (
     bookmark_id BIGINT PRIMARY KEY,          -- 스프링 메인 DB의 북마크 PK
     space_id    BIGINT NOT NULL,             -- 개인/팀 스페이스 구분 (검색 격리용)
