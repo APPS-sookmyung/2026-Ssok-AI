@@ -5,6 +5,9 @@ from typing import Annotated
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, field_validator, model_validator
 
+MAX_QUERY_LENGTH = 500
+MAX_SPACE_IDS = 100
+
 BookmarkId = Annotated[int, Field(strict=True, gt=0, le=2**63 - 1)]
 
 
@@ -16,8 +19,8 @@ class SearchRequest(BaseModel):
         "saved_to": "2026-11-24T00:00:00.000+09:00",
     }]})
 
-    query: str = Field(min_length=1)
-    space_ids: list[BookmarkId]
+    query: str = Field(min_length=1, max_length=MAX_QUERY_LENGTH)
+    space_ids: list[BookmarkId] = Field(max_length=MAX_SPACE_IDS)
     top_k: int = Field(default=10, strict=True, ge=1, le=50)
     saved_from: AwareDatetime | None = None
     saved_to: AwareDatetime | None = None

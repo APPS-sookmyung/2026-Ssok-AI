@@ -52,6 +52,27 @@ class ChatTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(args["filters"].saved_from)
         self.assertIsNone(args["filters"].saved_before)
 
+    async def test_space_limit_boundary_reaches_search_with_full_scope(self):
+        self.interpreter.interpret_search.return_value = ChatSearchPlan(
+            needs_clarification=False, query="가" * 500)
+        spaces = list(range(1, 101))
+        response = await self.call_api({"messages": [{"role": "user", "content": "글" * 4000}],
+                                       "space_ids": spaces})
+        self.assertEqual(response.status_code, 200, response.text)
+        self.provider.embed_query.assert_awaited_once_with("가" * 500)
+        self.assertEqual(self.repository.search.await_args.kwargs["filters"].space_ids, tuple(spaces))
+
+    async def test_oversized_spaces_return_422_before_interpretation(self):
+        for spaces in (list(range(1, 102)), [7] * 101):
+            with self.subTest(unique_spaces=len(set(spaces))):
+                response = await self.call_api({"messages": [{"role": "user", "content": "리액트"}],
+                                               "space_ids": spaces})
+                self.assertEqual(response.status_code, 422, response.text)
+                self.assertIn(["body", "space_ids"], [error["loc"] for error in response.json()["detail"]])
+        self.interpreter.interpret_search.assert_not_called()
+        self.provider.embed_query.assert_not_called()
+        self.repository.search.assert_not_called()
+
     async def test_clarify_then_find_two_candidates_then_narrow_to_one(self):
         self.interpreter.interpret_search.side_effect = [
             ChatSearchPlan(needs_clarification=True, clarification_question="어떤 주제의 글인가요?"),
@@ -222,6 +243,7 @@ class ChatTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("/api/v1/ai/chat", schema["paths"])
         request = schema["components"]["schemas"]["ChatRequest"]
         self.assertEqual(request["properties"]["messages"]["maxItems"], 10)
+        self.assertEqual(request["properties"]["space_ids"]["maxItems"], 100)
         self.assertEqual(request["properties"]["top_k"]["maximum"], 50)
         self.assertEqual(set(schema["components"]["schemas"]["ChatResponse"]["required"]),
                          {"reply", "needs_clarification", "results"})

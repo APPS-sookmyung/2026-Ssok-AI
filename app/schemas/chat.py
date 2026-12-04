@@ -4,7 +4,7 @@ from typing import Literal
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, field_validator, model_validator
 
-from app.schemas.search import BookmarkId, SearchRequest, SearchResult
+from app.schemas.search import MAX_QUERY_LENGTH, MAX_SPACE_IDS, BookmarkId, SearchRequest, SearchResult
 
 
 class ChatMessage(BaseModel):
@@ -32,7 +32,7 @@ class ChatRequest(BaseModel):
     }]})
 
     messages: list[ChatMessage] = Field(min_length=1, max_length=10)
-    space_ids: list[BookmarkId]
+    space_ids: list[BookmarkId] = Field(max_length=MAX_SPACE_IDS)
     top_k: int = Field(default=10, strict=True, ge=1, le=50)
 
     @field_validator("space_ids")
@@ -61,7 +61,7 @@ class ChatSearchPlan(BaseModel):
     needs_clarification: bool = Field(strict=True, description="검색 조건이 부족하거나 모호하면 true")
     clarification_question: str | None = Field(default=None, min_length=1, max_length=1000,
                                               description="모호할 때 필요한 한 가지 확인 질문")
-    query: str | None = Field(default=None, min_length=1, max_length=500,
+    query: str | None = Field(default=None, min_length=1, max_length=MAX_QUERY_LENGTH,
                               description="최근 대화를 종합한 독립적인 검색어. 날짜 조건은 별도 필드로 분리")
     saved_from: AwareDatetime | None = Field(default=None, description="최초 저장 시각 하한, 포함")
     saved_to: AwareDatetime | None = Field(default=None, description="최초 저장 시각 상한, 미포함")
