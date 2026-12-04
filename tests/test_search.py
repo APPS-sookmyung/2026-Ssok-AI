@@ -44,6 +44,37 @@ class SearchTests(unittest.IsolatedAsyncioTestCase):
         self.provider.embed_query.assert_not_called()
         self.repository.search.assert_not_called()
 
+    async def test_input_limit_boundaries_preserve_query_and_search_scope(self):
+        cases = (
+            ("가" * 500, list(range(1, 101)), tuple(range(1, 101))),
+            ("🔎" * 500, [7] * 100, (7,)),
+        )
+        for query, spaces, expected_spaces in cases:
+            with self.subTest(query_character=query[0], space_count=len(spaces)):
+                response = await self.call_api({"query": query, "space_ids": spaces})
+                self.assertEqual(response.status_code, 200, response.text)
+                self.assertEqual(response.json()["query"], query)
+                self.provider.embed_query.assert_awaited_with(query)
+                self.assertEqual(self.repository.search.await_args.kwargs["filters"].space_ids,
+                                 expected_spaces)
+
+    async def test_oversized_inputs_return_422_before_external_calls(self):
+        cases = (
+            ({"query": "가" * 501}, "query"),
+            ({"query": "🔎" * 501}, "query"),
+            ({"query": "x" + " " * 500}, "query"),
+            ({"query": "가" * 501, "space_ids": []}, "query"),
+            ({"space_ids": list(range(1, 102))}, "space_ids"),
+            ({"space_ids": [7] * 101}, "space_ids"),
+        )
+        for fields, invalid_field in cases:
+            with self.subTest(fields=fields):
+                response = await self.call_api({"query": "React", "space_ids": [3], **fields})
+                self.assertEqual(response.status_code, 422, response.text)
+                self.assertIn(["body", invalid_field], [error["loc"] for error in response.json()["detail"]])
+        self.provider.embed_query.assert_not_called()
+        self.repository.search.assert_not_called()
+
     async def test_unconfigured_service_returns_503(self):
         response = await self.call_api({"query": "React", "space_ids": [3]}, service=False)
         self.assertEqual(response.status_code, 503)
@@ -120,6 +151,9 @@ class SearchTests(unittest.IsolatedAsyncioTestCase):
             schema = (await client.get("/openapi.json")).json()
         self.assertIn("/api/v1/ai/search", schema["paths"])
         self.assertEqual(schema["components"]["schemas"]["SearchRequest"]["properties"]["top_k"]["maximum"], 50)
+        request_properties = schema["components"]["schemas"]["SearchRequest"]["properties"]
+        self.assertEqual(request_properties["query"]["maxLength"], 500)
+        self.assertEqual(request_properties["space_ids"]["maxItems"], 100)
 
     async def test_max_top_k_and_repeated_terms(self):
         await self.service.search(SearchRequest(query="React React", space_ids=[3], top_k=50))
